@@ -310,7 +310,7 @@ function checklistCard(u) {
       const self = c.item !== "form";
       const on = isDone(c.status);
       const visa = c.item === "visa" && u.visa && u.visa.how ? u.visa : null;
-      const visaHint = visa && [VISA_HOW[visa.how] || "Виза",
+      const visaHint = visa && [visa.alt ? `${VISA_HOW[visa.alt.how] || "Онлайн"} (при ВНЖ или визе ЕС/США/UK) или ${(VISA_HOW[visa.how] || "виза").toLowerCase()}` : VISA_HOW[visa.how] || "Виза",
         u.tour.departure_date && `оформить до ${dFull(addDays(u.tour.departure_date, -(VISA_LEAD[visa.how] ?? 30)))}`].filter(Boolean).join(" · ");
       return h("div", { class: "row" },
         h("div", { class: "ico" }, ico),
@@ -346,7 +346,7 @@ function visaSheet(u) {
         ? "По твоему гражданству у нас нет готового ответа — менеджер проверит и подскажет."
         : "Заполни анкету — по гражданству подскажем, нужна ли виза и как её оформить."))
       : card({},
-        cardHead("Что нужно", v.how === "none" ? h("span", { class: "badge ok" }, "Без визы") : h("span", { class: "badge warn" }, VISA_HOW[v.how])),
+        cardHead("Что нужно", v.how === "none" ? h("span", { class: "badge ok" }, "Без визы") : h("span", { class: "badge warn" }, "Нужно оформить")),
         h("p", { class: "mid" }, VISA_HOW[v.how] || v.how),
         facts.length > 0 && h("p", { class: "muted" }, facts.join(" · ")),
         v.note_ru && h("p", { class: "pre", style: "margin-top:8px" }, v.note_ru),
