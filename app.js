@@ -498,6 +498,7 @@ function viewForm() {
       else u.checklist.push({ item: "form", status: "done" });
       const visa = u.checklist.find((c) => c.item === "visa");
       if (res.visa_required && !visa) u.checklist.push({ item: "visa", status: "open" });
+      if (res.visa_required && visa && visa.status === "not_needed") visa.status = "open";
       if (!res.visa_required && visa && visa.status === "open") visa.status = "not_needed";
       haptic("success");
       toast(res.first ? "Анкета отправлена ✓ Спасибо!" : "Сохранили ✓");
@@ -729,7 +730,7 @@ const FORM_ROWS = [
 
 function formAnswers(f) {
   const rows = FORM_ROWS.map(([k, label, fmt]) => {
-    const v = f[k];
+    const v = k === "citizenship" ? f.citizenship || f.citizenship_other : f[k]; // «Другое» is stored apart
     const shown = v === null || v === undefined || v === "" ? null : fmt ? fmt(v, f) : v;
     return shown ? h("div", { class: "qa" }, h("span", {}, label), h("b", {}, String(shown))) : null;
   }).filter(Boolean);
@@ -739,16 +740,17 @@ function formAnswers(f) {
 function personSheet(t, p, canPay) {
   const answers = h("div", {}, h("p", { class: "muted" }, "Загружаем анкету…"));
   const formCard = card({}, cardHead("Анкета", p.form_done ? h("span", { class: "badge ok" }, "Заполнена") : h("span", { class: "badge warn" }, "Не заполнена")), answers);
+  if (!canPay) {
+    // Coordinators see the status only; answers and personal links are for admins and managers.
+    answers.replaceChildren(h("p", { class: "muted" }, p.form_done ? "Анкета заполнена. Ответы видят админ и менеджеры." : "Анкета ещё не заполнена."));
+    sheet(h("h2", {}, p.full_name), h("p", { class: "muted" }, [p.username && "@" + p.username, t.title].filter(Boolean).join(" · ")), formCard);
+    return;
+  }
   api("GET", `/staff/participant?id=${p.id}`).then((r) => {
     answers.replaceChildren(...(r.form.completed_at
       ? formAnswers(r.form)
       : [h("p", { class: "muted" }, p.in_bot ? "Человек в боте, но анкету ещё не заполнил — бот напомнит." : "Человек ещё не открыл бота. Отправь ему личную ссылку.")]));
   }).catch((e) => answers.replaceChildren(h("p", { class: "err" }, e.message)));
-
-  if (!canPay) {
-    sheet(h("h2", {}, p.full_name), h("p", { class: "muted" }, [p.username && "@" + p.username, t.title].filter(Boolean).join(" · ")), formCard);
-    return;
-  }
   const pay = p.payment;
   const amount = h("input", { type: "number", inputmode: "decimal", step: "0.01", placeholder: "Сумма" });
   const currency = h("select", {}, ["EUR", "CZK", "RUB", "USD", "PLN", "UAH", "KZT", "GBP"].map((c) => h("option", { value: c }, c)));
