@@ -311,7 +311,8 @@ function checklistCard(u) {
       const on = isDone(c.status);
       return h("div", { class: "row" },
         h("div", { class: "ico" }, ico),
-        h("div", { class: "grow" }, h("p", { class: "title" }, title), h("p", { class: "hint" }, on ? "Готово" : hint(u.tour))),
+        h("div", { class: "grow" }, h("p", { class: "title" }, title),
+          h("p", { class: "hint" }, c.status === "not_needed" ? "Не нужна по твоему гражданству" : on ? "Готово" : hint(u.tour))),
         self
           ? h("button", { class: "check" + (on ? " on" : ""), "aria-label": on ? "Отметить как не готово" : "Отметить как готово", onclick: () => toggleItem(u, c) }, "✓")
           : h("button", { class: on ? "link" : "badge warn tapb", onclick: () => go("form") }, on ? "Изменить" : "Заполнить"),
