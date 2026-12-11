@@ -309,15 +309,64 @@ function checklistCard(u) {
       const [ico, title, hint] = ITEMS[c.item];
       const self = c.item !== "form";
       const on = isDone(c.status);
+      const visa = c.item === "visa" && u.visa && u.visa.how ? u.visa : null;
+      const visaHint = visa && [VISA_HOW[visa.how] || "Виза",
+        u.tour.departure_date && `оформить до ${dFull(addDays(u.tour.departure_date, -(VISA_LEAD[visa.how] ?? 30)))}`].filter(Boolean).join(" · ");
       return h("div", { class: "row" },
         h("div", { class: "ico" }, ico),
-        h("div", { class: "grow" }, h("p", { class: "title" }, title),
-          h("p", { class: "hint" }, c.status === "not_needed" ? "Не нужна по твоему гражданству" : on ? "Готово" : hint(u.tour))),
+        h("div", { class: "grow" + (c.item === "visa" ? " tap" : ""), onclick: c.item === "visa" ? () => visaSheet(u) : null },
+          h("p", { class: "title" }, title),
+          h("p", { class: "hint" }, c.status === "not_needed" ? "Не нужна по твоему гражданству" : on ? "Готово" : visaHint || hint(u.tour)),
+          c.item === "visa" && c.status !== "not_needed" && h("p", { class: "link" }, "Как оформить →")),
         self
           ? h("button", { class: "check" + (on ? " on" : ""), "aria-label": on ? "Отметить как не готово" : "Отметить как готово", onclick: () => toggleItem(u, c) }, "✓")
           : h("button", { class: on ? "link" : "badge warn tapb", onclick: () => go("form") }, on ? "Изменить" : "Заполнить"),
       );
     }),
+  );
+}
+
+const VISA_HOW = {
+  none: "Виза не нужна", eta: "Электронное разрешение (ETA)", evisa: "Электронная виза онлайн",
+  voa: "Виза по прилёту", embassy: "Виза в консульстве",
+};
+// how many days before departure to apply, by type
+const VISA_LEAD = { none: 0, eta: 14, evisa: 30, voa: 7, embassy: 60 };
+
+function visaSheet(u) {
+  const v = u.visa || {};
+  const t = u.tour;
+  const g = v.guide;
+  const url = v.url || (g && g.url);
+  const facts = [v.stay_days && `до ${v.stay_days} ${plural(v.stay_days, "дня", "дней", "дней")} в стране`, v.fee && `сбор: ${v.fee}`].filter(Boolean);
+  sheet(
+    h("h2", {}, `Виза: ${t.destination}`),
+    !v.how
+      ? card({}, h("p", {}, u.form && u.form.completed_at
+        ? "По твоему гражданству у нас нет готового ответа — менеджер проверит и подскажет."
+        : "Заполни анкету — по гражданству подскажем, нужна ли виза и как её оформить."))
+      : card({},
+        cardHead("Что нужно", v.how === "none" ? h("span", { class: "badge ok" }, "Без визы") : h("span", { class: "badge warn" }, VISA_HOW[v.how])),
+        h("p", { class: "mid" }, VISA_HOW[v.how] || v.how),
+        facts.length > 0 && h("p", { class: "muted" }, facts.join(" · ")),
+        v.note_ru && h("p", { class: "pre", style: "margin-top:8px" }, v.note_ru),
+        v.processing && h("p", { class: "muted", style: "margin-top:6px" }, `Сроки: ${v.processing}`),
+        v.how !== "none" && t.departure_date && h("p", { class: "hint", style: "margin-top:8px" },
+          `Лучше подать до ${dFull(addDays(t.departure_date, -(VISA_LEAD[v.how] || 30)))}`),
+        v.uncertain && h("p", { class: "hint warn", style: "margin-top:8px" }, "Часть данных официально не подтверждена — уточни у менеджера перед подачей.")),
+    v.alt && card({},
+      cardHead("Проще — если подходишь", h("span", { class: "badge ok" }, VISA_HOW[v.alt.how] || v.alt.how)),
+      v.alt.condition_ru && h("p", { class: "pre" }, v.alt.condition_ru),
+      [v.alt.stay_days && `до ${v.alt.stay_days} дней`, v.alt.fee && `сбор: ${v.alt.fee}`].filter(Boolean).length > 0 &&
+        h("p", { class: "muted", style: "margin-top:6px" }, [v.alt.stay_days && `до ${v.alt.stay_days} дней`, v.alt.fee && `сбор: ${v.alt.fee}`].filter(Boolean).join(" · ")),
+      v.alt.url && h("button", { class: "btn", onclick: () => openLink(v.alt.url) }, "Подать онлайн")),
+    g && g.documents && g.documents.length > 0 && card({}, cardHead("Подготовь"), h("ul", { class: "list" }, g.documents.map((d) => h("li", {}, d)))),
+    g && g.steps && g.steps.length > 0 && card({}, cardHead(g.title || "Как подать"), h("ol", { class: "list" }, g.steps.map((s) => h("li", {}, s)))),
+    g && g.tips && g.tips.length > 0 && card({}, cardHead("Важно"), h("ul", { class: "list" }, g.tips.map((s) => h("li", {}, s)))),
+    v.general_note_ru && h("p", { class: "muted", style: "margin-top:12px" }, v.general_note_ru),
+    url && h("button", { class: "btn coral", onclick: () => openLink(url) }, "Открыть официальный сайт"),
+    h("button", { class: "btn ghost", onclick: askManager }, "Вопрос по визе — написать менеджеру"),
+    h("p", { class: "muted", style: "margin-top:12px" }, "Правила въезда меняются — перед подачей сверься с официальным сайтом."),
   );
 }
 
@@ -493,6 +542,7 @@ function viewForm() {
         slogan: f.slogan, consent: consent.checked,
       });
       u.form = res.form;
+      u.visa = res.visa_card;
       const item = u.checklist.find((c) => c.item === "form");
       if (item) item.status = "done";
       else u.checklist.push({ item: "form", status: "done" });

@@ -145,3 +145,6 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.4; }
 .linkbox { font-size: 14px; color: var(--sea); font-weight: 700; }
 .btn.small { padding: 11px 14px; font-size: 14px; margin-top: 0; }
 .btn.danger { color: var(--coral-ink); border-color: #F3C9BA; }
+.grow.tap { cursor: pointer; }
+.list { margin: 4px 0 0; padding-left: 20px; color: var(--body); font-size: 15px; }
+.list li { margin: 6px 0; }
