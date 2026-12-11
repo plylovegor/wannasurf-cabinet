@@ -7,6 +7,8 @@ const BOT = "wannasurfbot";
 const tg = window.Telegram && window.Telegram.WebApp;
 
 const state = { data: null, tab: "tour", sel: 0, team: null, teamOpen: {} };
+// Screens a bot button can open directly: web_app buttons use ?screen=pay, t.me/<bot>/app?startapp=pay links use start_param.
+const SCREENS = ["tour", "form", "pay", "flight", "trips", "team"];
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -83,6 +85,53 @@ function openLink(url) {
 }
 const askManager = () => openLink(`https://t.me/${state.data.manager_username}`);
 
+async function copyText(text, input) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    // Some Telegram webviews block the clipboard API: fall back to selecting the field.
+    if (input) { input.select(); document.execCommand("copy"); }
+  }
+  haptic("success");
+  toast("Скопировано ✓");
+}
+const shareLink = (link, text) =>
+  openLink(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`);
+
+function confirmBox(message, onYes) {
+  if (tg.showConfirm && tg.isVersionAtLeast && tg.isVersionAtLeast("6.2")) tg.showConfirm(message, (ok) => ok && onYes());
+  else if (window.confirm(message)) onYes();
+}
+
+// One Telegram BackButton handler at a time (form screen or an open sheet).
+let backHandler = null;
+function setBack(fn) {
+  if (backHandler) tg.BackButton.offClick(backHandler);
+  backHandler = fn;
+  if (fn) { tg.BackButton.onClick(fn); tg.BackButton.show(); } else tg.BackButton.hide();
+}
+const formBack = () => go("tour");
+
+/** Chip picker. `multi` keeps a list; otherwise a single value (tap again to clear). */
+function chipGroup(options, value, onChange, multi) {
+  let cur = multi ? [...(value || [])] : value;
+  const wrap = h("div", { class: "chips wrap" });
+  const draw = () => wrap.replaceChildren(...options.map(([v, label]) => {
+    const on = multi ? cur.includes(v) : cur === v;
+    return h("button", {
+      type: "button", class: "chip" + (on ? " on" : ""),
+      onclick: () => {
+        cur = multi ? (on ? cur.filter((x) => x !== v) : [...cur, v]) : on ? null : v;
+        try { tg.HapticFeedback.selectionChanged(); } catch (_) { /* ignore */ }
+        draw();
+        onChange(cur);
+      },
+    }, label);
+  }));
+  draw();
+  return wrap;
+}
+
 function wave() {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
@@ -145,6 +194,11 @@ function viewTour() {
     hero({ tag: "Мой тур", title: t.destination, sub: [range(t.departure_date, t.return_date), t.location].filter(Boolean).join(" · "), pill, code, cover: t.cover_url }),
     tourChips(),
     h("div", { class: "section" },
+      !u.form.completed_at && card({ class: "card accent" },
+        cardHead("Анкета участника", h("span", { class: "badge warn" }, "Не заполнена")),
+        h("p", { class: "mid" }, "Расскажи о себе — пара минут"),
+        h("p", { class: "muted" }, "По анкете вожатый подготовит размещение, питание и трансфер."),
+        h("button", { class: "btn coral", onclick: () => go("form") }, "📝 Заполнить анкету")),
       payCard(u, true),
       flightCard(u),
       checklistCard(u),
@@ -236,7 +290,7 @@ function flightCard(u) {
 }
 
 const ITEMS = {
-  form: ["📝", "Анкета участника", () => "Заполняется в боте"],
+  form: ["📝", "Анкета участника", () => "Пара минут — размещение, питание, трансфер"],
   passport: ["🛂", "Паспорт в порядке", () => "Действует ещё 6 месяцев после возвращения"],
   visa: ["📄", "Виза / ETA", (t) => `Оформить до ${dFull(addDays(t.departure_date, -90))}, если нужна по гражданству`],
   tickets: ["🎫", "Билеты куплены", (t) => `Лучше купить до ${dFull(addDays(t.departure_date, -60))}`],
@@ -260,7 +314,7 @@ function checklistCard(u) {
         h("div", { class: "grow" }, h("p", { class: "title" }, title), h("p", { class: "hint" }, on ? "Готово" : hint(u.tour))),
         self
           ? h("button", { class: "check" + (on ? " on" : ""), "aria-label": on ? "Отметить как не готово" : "Отметить как готово", onclick: () => toggleItem(u, c) }, "✓")
-          : h("span", { class: "badge" + (on ? " ok" : "") }, on ? "Готово" : "В боте"),
+          : h("button", { class: on ? "link" : "badge warn tapb", onclick: () => go("form") }, on ? "Изменить" : "Заполнить"),
       );
     }),
   );
@@ -363,6 +417,146 @@ function flightForm(u, dir, title, defaultDate) {
   return card({}, h("h2", {}, title), fields, h("label", { class: "toggle" }, self, "Доберусь сам(а), трансфер не нужен"), err, btn);
 }
 
+// ---------------------------------------------------------------------------
+// questionnaire (replaces the Google Form «Информация участника тура»)
+// ---------------------------------------------------------------------------
+
+const CITIZENSHIP = [
+  ["RU", "Россия"], ["BY", "Беларусь"], ["UA", "Украина"], ["KZ", "Казахстан"], ["CZ", "Чехия"], ["SK", "Словакия"],
+  ["PL", "Польша"], ["DE", "Германия"], ["UZ", "Узбекистан"], ["KG", "Кыргызстан"], ["AM", "Армения"], ["AZ", "Азербайджан"],
+  ["GE", "Грузия"], ["MD", "Молдова"], ["IL", "Израиль"], ["RS", "Сербия"], ["LT", "Литва"], ["LV", "Латвия"], ["EE", "Эстония"],
+  ["XX", "Другое"],
+];
+const SIZES = ["XS", "S", "M", "L", "XL", "XXL"].map((s) => [s, s]);
+const DIETS = [["Всеядный", "Всеядный 🥩"], ["Вегетарианец", "Вегетарианец 🥗"], ["Веган", "Веган 🌱"], ["Без лактозы", "Без лактозы 🥛"], ["other", "Другое"]];
+const SURF_LEVELS = [["none", "Ни разу"], ["tried", "Пробовал(а) пару раз"], ["beginner", "Начинающий"], ["confident", "Уверенно катаюсь"]];
+const SOURCES = [["Instagram", "Instagram"], ["Telegram", "Telegram"], ["Друзья", "Друзья"], ["Уже ездил(а) с вами", "Уже ездил(а) с вами"], ["other", "Другое"]];
+
+function viewForm() {
+  const u = current(), t = u.tour, saved = u.form;
+  const tgUser = (tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+  const f = {
+    ...saved,
+    full_name: saved.full_name || [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" "),
+    extras: saved.extras || [],
+  };
+  const dietKnown = DIETS.some(([v]) => v === f.diet);
+  const srcKnown = SOURCES.some(([v]) => v === f.source);
+
+  const input = (key, props = {}) => {
+    const el = h(props.multiline ? "textarea" : "input", { ...props, multiline: null, value: f[key] || "" });
+    el.addEventListener("input", () => { f[key] = el.value; });
+    return el;
+  };
+  const field = (label, el, hint) => h("label", { class: "field" }, label, el, hint && h("span", { class: "fhint" }, hint));
+  const block = (label, el) => h("div", { class: "field" }, label, el);
+
+  // citizenship: select + free text for «Другое»
+  const citSel = h("select", {}, h("option", { value: "" }, "Выбери страну"), CITIZENSHIP.map(([v, l]) => h("option", { value: v }, l)));
+  citSel.value = f.citizenship || (f.citizenship_other ? "XX" : "");
+  const citOther = input("citizenship_other", { placeholder: "Какое гражданство?" });
+  const citOtherField = field("Гражданство (другое)", citOther);
+  const syncCit = () => { citOtherField.style.display = citSel.value === "XX" ? "" : "none"; };
+  citSel.addEventListener("change", syncCit);
+  syncCit();
+
+  // diet: chips + free text for «Другое»
+  let dietChip = dietKnown ? f.diet : f.diet ? "other" : null;
+  const dietOther = h("input", { placeholder: "Например: не ем рыбу, без глютена", value: dietKnown ? "" : f.diet || "" });
+  const dietOtherWrap = h("div", { style: "margin-top:8px" }, dietOther);
+  const syncDiet = () => { dietOtherWrap.style.display = dietChip === "other" ? "" : "none"; };
+  syncDiet();
+
+  let srcChip = srcKnown ? f.source : f.source ? "other" : null;
+  const srcOther = h("input", { placeholder: "Откуда?", value: srcKnown ? "" : f.source || "" });
+  const srcOtherWrap = h("div", { style: "margin-top:8px" }, srcOther);
+  const syncSrc = () => { srcOtherWrap.style.display = srcChip === "other" ? "" : "none"; };
+  syncSrc();
+
+  const consent = h("input", { type: "checkbox" });
+  consent.checked = Boolean(saved.consent);
+  const err = h("p", { class: "err" });
+  const btn = h("button", { class: "btn coral" }, saved.completed_at ? "Сохранить изменения" : "Отправить анкету");
+
+  btn.addEventListener("click", async () => {
+    err.textContent = "";
+    btn.disabled = true;
+    try {
+      const res = await api("POST", "/form", {
+        participant_id: u.participant_id,
+        full_name: f.full_name, birth_date: f.birth_date, citizenship: citSel.value, citizenship_other: f.citizenship_other,
+        city: f.city, phone: f.phone, email: f.email, instagram: f.instagram, emergency_contact: f.emergency_contact,
+        tshirt_size: f.tshirt_size, diet: dietChip === "other" ? dietOther.value : dietChip, allergies: f.allergies,
+        surf_level: f.surf_level, room_pref: f.room_pref, extras: f.extras, occupation: f.occupation,
+        motivation: f.motivation, expectations: f.expectations, source: srcChip === "other" ? srcOther.value : srcChip,
+        slogan: f.slogan, consent: consent.checked,
+      });
+      u.form = res.form;
+      const item = u.checklist.find((c) => c.item === "form");
+      if (item) item.status = "done";
+      else u.checklist.push({ item: "form", status: "done" });
+      const visa = u.checklist.find((c) => c.item === "visa");
+      if (res.visa_required && !visa) u.checklist.push({ item: "visa", status: "open" });
+      if (!res.visa_required && visa && visa.status === "open") visa.status = "not_needed";
+      haptic("success");
+      toast(res.first ? "Анкета отправлена ✓ Спасибо!" : "Сохранили ✓");
+      go("tour");
+    } catch (e) {
+      err.textContent = e.message;
+      haptic("error");
+      err.scrollIntoView({ block: "center", behavior: "smooth" });
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  return [
+    hero({ tag: "Анкета участника", title: "Расскажи о себе", sub: `${t.destination} · ${range(t.departure_date, t.return_date)}`, dark: true }),
+    h("div", { class: "section form" },
+      card({},
+        cardHead("Основное"),
+        field("Имя и фамилия *", input("full_name", { autocomplete: "name" })),
+        h("div", { class: "field-row" },
+          field("Дата рождения *", input("birth_date", { type: "date" })),
+          field("Гражданство *", citSel)),
+        citOtherField,
+        field("Город, где живёшь", input("city", { placeholder: "Например, Прага" })),
+      ),
+      card({},
+        cardHead("Связь"),
+        field("Телефон *", input("phone", { type: "tel", placeholder: "+420 777 123 456", autocomplete: "tel" })),
+        field("Почта *", input("email", { type: "email", placeholder: "name@mail.com", autocomplete: "email" })),
+        field("Instagram", input("instagram", { placeholder: "@nickname", autocapitalize: "off" })),
+        field("Экстренный контакт *", input("emergency_contact", { placeholder: "Мама Анна, +7 900 123-45-67" }), "Кому звонить, если что-то случится"),
+      ),
+      card({},
+        cardHead("В туре"),
+        block("Размер футболки *", chipGroup(SIZES, f.tshirt_size, (v) => { f.tshirt_size = v; })),
+        block("Питание *", chipGroup(DIETS, dietChip, (v) => { dietChip = v; syncDiet(); })),
+        dietOtherWrap,
+        field("Аллергии", input("allergies", { placeholder: "Если нет — оставь пустым" })),
+        block("Опыт сёрфинга *", chipGroup(SURF_LEVELS, f.surf_level, (v) => { f.surf_level = v; })),
+        field("Расселение", input("room_pref", { multiline: true, rows: "2", placeholder: "С кем хочешь жить? Если едешь с другом — напиши имя" })),
+        t.extras_options.length > 0 && block("Хочу попробовать (за доп. плату)",
+          chipGroup(t.extras_options.map((x) => [x, x]), f.extras, (v) => { f.extras = v; }, true)),
+      ),
+      card({},
+        cardHead("Немного о тебе"),
+        field("Чем занимаешься", input("occupation", { placeholder: "Профессия или сфера" })),
+        field("Что побудило поехать с WannaSurf?", input("motivation", { multiline: true, rows: "2" })),
+        field("Чего ждёшь от поездки?", input("expectations", { multiline: true, rows: "2" })),
+        block("Откуда о нас узнал(а)", chipGroup(SOURCES, srcChip, (v) => { srcChip = v; syncSrc(); })),
+        srcOtherWrap,
+        field("Твой слоган по жизни 😎", input("slogan")),
+      ),
+      h("label", { class: "toggle consent" }, consent, "Согласен(на) на обработку персональных данных для организации тура *"),
+      err,
+      btn,
+      h("p", { class: "muted", style: "margin-top:10px" }, "Анкету видят только команда WannaSurf и вожатый твоего тура."),
+    ),
+  ];
+}
+
 function viewTrips() {
   const d = state.data;
   const n = d.stats.trips, c = d.stats.countries;
@@ -391,13 +585,14 @@ function tripRow(t, soon) {
 // team
 // ---------------------------------------------------------------------------
 
-async function loadTeam() {
-  try {
-    state.team = await api("GET", "/staff/tours");
-  } catch (e) {
-    state.team = { error: e.message };
+let teamLoading = null;
+function loadTeam() {
+  if (!teamLoading) {
+    teamLoading = api("GET", "/staff/tours")
+      .then((r) => { state.team = r; }, (e) => { state.team = { error: e.message }; })
+      .finally(() => { teamLoading = null; if (state.tab === "team" && !document.querySelector(".sheet-bg")) render(); });
   }
-  if (state.tab === "team") render();
+  return teamLoading;
 }
 
 function viewTeam() {
@@ -433,18 +628,20 @@ function teamTour(t, canPay) {
       h("span", {}, "Оплачено ", h("b", {}, money(paid)), expected ? ` из ${money(expected)}` : ""),
       noFlight > 0 && h("span", {}, "без рейса: ", h("b", {}, String(noFlight)))),
     open && h("div", { class: "people" },
-      canPay && h("button", { class: "link", onclick: () => tourPriceSheet(t) }, `Цена тура: ${t.price_eur !== null ? money(t.price_eur) : "не задана"} · изменить`),
+      canPay && h("button", { class: "btn coral small", onclick: () => addParticipantSheet(t) }, "＋ Добавить участника"),
+      canPay && h("button", { class: "link", style: "margin:12px 0 4px", onclick: () => tourPriceSheet(t) }, `Цена тура: ${t.price_eur !== null ? money(t.price_eur) : "не задана"} · изменить`),
       people.map((p) => {
         const pay = p.payment;
         const total = pay.price !== null ? pay.price - pay.discount : null;
         const status = total === null ? h("span", { class: "badge" }, "нет цены")
           : pay.balance === 0 ? h("span", { class: "badge ok" }, "оплачено")
           : h("span", { class: "badge warn" }, "−" + money(pay.balance));
-        return h("div", { class: "row person", onclick: () => canPay && personSheet(t, p) },
-          h("div", { class: "ico" }, p.in_bot ? "🤙" : "⏳"),
+        return h("div", { class: "row person", onclick: () => personSheet(t, p, canPay) },
+          h("div", { class: "ico", title: p.in_bot ? "В боте" : "Ещё не открыл бота" }, p.in_bot ? "🤙" : "⏳"),
           h("div", { class: "grow" },
             h("p", { class: "title" }, p.full_name),
-            h("p", { class: "hint" }, [p.username && "@" + p.username, `прилёт: ${p.arrival || "—"}`].filter(Boolean).join(" · "))),
+            h("p", { class: "hint" }, [p.username && "@" + p.username, p.form_done ? "анкета ✓" : "без анкеты", `прилёт: ${p.arrival || "—"}`]
+              .filter(Boolean).join(" · "))),
           status);
       }),
     ),
@@ -453,16 +650,104 @@ function teamTour(t, canPay) {
 
 function sheet(...kids) {
   const bg = h("div", { class: "sheet-bg" });
-  const close = () => { bg.remove(); tg.BackButton.hide(); tg.BackButton.offClick(close); };
+  const body = h("div", { class: "sheet" }, h("div", { class: "grip" }), ...kids);
+  const close = () => {
+    bg.remove();
+    setBack(state.tab === "form" ? formBack : null);
+    if (state.tab === "team") render(); // the list may have changed while the sheet was open
+  };
+  close.body = body;
   bg.addEventListener("click", (e) => { if (e.target === bg) close(); });
-  bg.append(h("div", { class: "sheet" }, h("div", { class: "grip" }), ...kids));
+  bg.append(body);
   document.body.append(bg);
-  tg.BackButton.show();
-  tg.BackButton.onClick(close);
+  setBack(close);
   return close;
 }
 
-function personSheet(t, p) {
+const inviteText = (tourTitle) =>
+  `Привет! Это твоя личная ссылка в бот WannaSurf для тура «${tourTitle}»: там анкета участника, оплата, рейс и всё по поездке 🏄`;
+
+function linkCard(link, tourTitle, title) {
+  const box = h("input", { readonly: true, value: link, class: "linkbox", onclick: (e) => e.target.select() });
+  return card({},
+    cardHead(title || "Личная ссылка"),
+    box,
+    h("div", { class: "field-row" },
+      h("button", { class: "btn ghost", onclick: () => copyText(link, box) }, "Скопировать"),
+      h("button", { class: "btn", onclick: () => shareLink(link, inviteText(tourTitle)) }, "Отправить")),
+    h("p", { class: "muted", style: "margin-top:8px" }, "Человек нажимает ссылку → «Старт» → бот здоровается и даёт заполнить анкету."));
+}
+
+function addParticipantSheet(t) {
+  const name = h("input", { placeholder: "Имя и фамилия", autocomplete: "off" });
+  const user = h("input", { placeholder: "@nickname (необязательно)", autocapitalize: "off", autocomplete: "off" });
+  const phone = h("input", { type: "tel", placeholder: "Телефон (необязательно)" });
+  const err = h("p", { class: "err" });
+  const btn = h("button", { class: "btn coral" }, "Добавить и получить ссылку");
+  const close = sheet(
+    h("h2", {}, "Новый участник"),
+    h("p", { class: "muted" }, `${flag(codeOf(t))} ${t.title} · ${range(t.departure_date, t.return_date)}`),
+    card({},
+      h("label", { class: "field" }, "Имя и фамилия *", name),
+      h("label", { class: "field" }, "Ник в Telegram", user),
+      h("label", { class: "field" }, "Телефон", phone),
+      err, btn),
+  );
+  btn.addEventListener("click", async () => {
+    err.textContent = "";
+    btn.disabled = true;
+    try {
+      const res = await api("POST", "/staff/participant", { tour_id: t.id, full_name: name.value, username: user.value, phone: phone.value });
+      haptic("success");
+      close.body.replaceChildren(
+        h("div", { class: "grip" }),
+        h("h2", {}, `Готово: ${name.value.trim()}`),
+        h("p", { class: "muted" }, "Отправь человеку эту ссылку вместо Google-формы."),
+        linkCard(res.link, res.tour),
+        h("button", { class: "btn ghost", onclick: close }, "Закрыть"),
+      );
+      loadTeam();
+    } catch (e) {
+      err.textContent = e.message;
+      haptic("error");
+      btn.disabled = false;
+    }
+  });
+}
+
+const FORM_ROWS = [
+  ["birth_date", "Дата рождения", (v) => dFull(v)],
+  ["citizenship", "Гражданство", (v, f) => (CITIZENSHIP.find(([c]) => c === v) || [null, f.citizenship_other || v])[1]],
+  ["phone", "Телефон"], ["email", "Почта"], ["instagram", "Instagram", (v) => "@" + v], ["city", "Город"],
+  ["emergency_contact", "Экстренный контакт"], ["tshirt_size", "Футболка"], ["diet", "Питание"], ["allergies", "Аллергии"],
+  ["surf_level", "Опыт сёрфинга", (v) => (SURF_LEVELS.find(([c]) => c === v) || [null, v])[1]],
+  ["room_pref", "Расселение"], ["extras", "Доп. опции", (v) => (v.length ? v.join(", ") : null)],
+  ["occupation", "Чем занимается"], ["motivation", "Что побудило"], ["expectations", "Ожидания"], ["source", "Откуда узнал(а)"],
+  ["slogan", "Слоган"],
+];
+
+function formAnswers(f) {
+  const rows = FORM_ROWS.map(([k, label, fmt]) => {
+    const v = f[k];
+    const shown = v === null || v === undefined || v === "" ? null : fmt ? fmt(v, f) : v;
+    return shown ? h("div", { class: "qa" }, h("span", {}, label), h("b", {}, String(shown))) : null;
+  }).filter(Boolean);
+  return rows;
+}
+
+function personSheet(t, p, canPay) {
+  const answers = h("div", {}, h("p", { class: "muted" }, "Загружаем анкету…"));
+  const formCard = card({}, cardHead("Анкета", p.form_done ? h("span", { class: "badge ok" }, "Заполнена") : h("span", { class: "badge warn" }, "Не заполнена")), answers);
+  api("GET", `/staff/participant?id=${p.id}`).then((r) => {
+    answers.replaceChildren(...(r.form.completed_at
+      ? formAnswers(r.form)
+      : [h("p", { class: "muted" }, p.in_bot ? "Человек в боте, но анкету ещё не заполнил — бот напомнит." : "Человек ещё не открыл бота. Отправь ему личную ссылку.")]));
+  }).catch((e) => answers.replaceChildren(h("p", { class: "err" }, e.message)));
+
+  if (!canPay) {
+    sheet(h("h2", {}, p.full_name), h("p", { class: "muted" }, [p.username && "@" + p.username, t.title].filter(Boolean).join(" · ")), formCard);
+    return;
+  }
   const pay = p.payment;
   const amount = h("input", { type: "number", inputmode: "decimal", step: "0.01", placeholder: "Сумма" });
   const currency = h("select", {}, ["EUR", "CZK", "RUB", "USD", "PLN", "UAH", "KZT", "GBP"].map((c) => h("option", { value: c }, c)));
@@ -493,6 +778,8 @@ function personSheet(t, p) {
       pay.balance !== null && h("div", { class: "split" }, h("span", {}, "Осталось"), h("b", {}, money(pay.balance))),
       h("div", { class: "split" }, h("span", {}, "Прилёт / вылет"), h("b", {}, `${p.arrival || "—"} / ${p.departure || "—"}`)),
     ),
+    !p.in_bot && p.link && linkCard(p.link, t.title, "Личная ссылка — ещё не в боте"),
+    formCard,
     card({},
       cardHead("Новая оплата"),
       h("div", { class: "field-row" }, h("label", { class: "field" }, "Сумма", amount), h("label", { class: "field", style: "flex:.6" }, "Валюта", currency)),
@@ -508,7 +795,20 @@ function personSheet(t, p) {
       h("label", { class: "field" }, "Остаток оплатить до", due),
       savePrice,
     ),
+    h("button", { class: "btn ghost danger", onclick: () => confirmBox(`Убрать ${p.full_name} из тура?`, removePerson) }, "Убрать из тура"),
   );
+
+  async function removePerson() {
+    try {
+      await api("POST", "/staff/participant/cancel", { participant_id: p.id });
+      haptic("success");
+      toast("Убрали из тура");
+      close();
+      await refreshAll();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
 
   save.addEventListener("click", async () => {
     err.textContent = "";
@@ -596,12 +896,14 @@ function go(tab) {
   window.scrollTo(0, 0);
 }
 
-const VIEWS = { tour: viewTour, pay: viewPay, flight: viewFlight, trips: viewTrips, team: viewTeam };
+const VIEWS = { tour: viewTour, form: viewForm, pay: viewPay, flight: viewFlight, trips: viewTrips, team: viewTeam };
 
 function render() {
   const d = state.data;
-  if (!d.upcoming.length && (state.tab === "pay" || state.tab === "flight")) state.tab = "tour";
+  if (!d.upcoming.length && ["pay", "flight", "form"].includes(state.tab)) state.tab = "tour";
   if (state.tab === "team" && !d.staff) state.tab = "tour";
+  if (state.tab === "team" && !state.team && !teamLoading) loadTeam();
+  if (state.tab === "form") { if (backHandler !== formBack) setBack(formBack); } else if (backHandler === formBack) setBack(null);
   const app = document.getElementById("app");
   app.replaceChildren(...[VIEWS[state.tab]()].flat().filter(Boolean), tabs());
 }
@@ -626,6 +928,8 @@ async function boot() {
     tg.setBackgroundColor("#F7F2E8");
     tg.setBottomBarColor && tg.setBottomBarColor("#FFFCF6");
   } catch (_) { /* older clients */ }
+  const wanted = new URLSearchParams(location.search).get("screen") || (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+  if (SCREENS.includes(wanted)) state.tab = wanted;
   try {
     state.data = await api("GET", "/me");
     render();

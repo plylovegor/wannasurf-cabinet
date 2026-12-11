@@ -127,3 +127,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--s
 .team-tour .card-head { margin-bottom: 0; }
 .team-tour .people { margin-top: 10px; }
 .person { cursor: pointer; }
+
+/* questionnaire */
+.chips.wrap { flex-wrap: wrap; overflow: visible; padding: 0; }
+.chips.wrap .chip { font-size: 14px; padding: 9px 13px; }
+.form .field > .chips { margin-top: 2px; }
+.fhint { font-weight: 600; color: var(--muted); font-size: 12px; }
+textarea { resize: vertical; min-height: 64px; line-height: 1.4; }
+.consent { align-items: flex-start; font-size: 14px; line-height: 1.35; margin: 16px 2px 0; }
+.consent input { margin-top: 1px; flex: none; }
+.card.accent { border: 1.5px solid #FFC2AD; background: #FFF4EE; }
+.badge.tapb { border: 0; cursor: pointer; }
+.qa { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid #F0E8DA; font-size: 14px; }
+.qa:first-child { border-top: 0; }
+.qa span { color: var(--muted); flex: none; max-width: 45%; }
+.qa b { text-align: right; white-space: pre-line; overflow-wrap: anywhere; }
+.linkbox { font-size: 14px; color: var(--sea); font-weight: 700; }
+.btn.small { padding: 11px 14px; font-size: 14px; margin-top: 0; }
+.btn.danger { color: var(--coral-ink); border-color: #F3C9BA; }
